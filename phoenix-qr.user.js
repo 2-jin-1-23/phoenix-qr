@@ -8,7 +8,7 @@
 // @grant        GM.getValue
 // @grant        GM.setValue
 // @grant        GM.deleteValue
-// @version      3.0
+// @version      3.1
 // ==/UserScript==
 
 /*
@@ -40,6 +40,7 @@
   const K_AUTH_CLICK = 'phoenixQR.authClickAt';   // 휴대폰 인증 버튼 누른 시각 → 1분 안 재클릭 방지
   const K_LOGIN_AT   = 'phoenixQR.loginAt';       // 로그인 버튼 누른 시각 → 성공 시 QR로 이동 / 실패 감지
   const K_REDIRECTED = 'phoenixQR.redirectedFor'; // 어느 로그인에 대해 QR로 이동했는지 (무한 이동 방지)
+  const K_RELOADED   = 'phoenixQR.reloadedFor';   // 어느 인증에 대해 새로고침했는지 (인증당 1번만)
   const AUTH_GATE_MS = 3 * 60 * 1000;
 
   // 사이트 내부 통신사 코드 ↔ 화면 이름
@@ -221,6 +222,7 @@
   const loginAt = await num(K_LOGIN_AT);
   const redirectedFor = await num(K_REDIRECTED);
   const authClickAt = await num(K_AUTH_CLICK);
+  const reloadedFor = await num(K_RELOADED);
   const justLoggedIn = Date.now() - loginAt < 30000;
 
   // 로그인 직후 스노우파크가 아닌 곳에 떨어졌으면 스노우파크로 이동 (로그인 1번당 1회만 → 무한 이동 방지)
@@ -447,12 +449,29 @@
     return true;
   }
 
+  /* ----- 휴대폰 인증 직후 돌아왔는데 QR이 없으면 한 번 새로고침 -----
+     인증을 마치고 스노우파크로 돌아와도 새로고침 전에는 QR이 안 뜨는 경우가 있음.
+     최근 5분 안에 인증을 시작했고, 2초 기다려도 QR이 없으면 그 인증에 대해 딱 1번만 새로고침. */
+  const RELOAD_WINDOW = 5 * 60 * 1000, RELOAD_WAIT = 2000;
+  let reloading = false;
+  function tryReloadAfterAuth() {
+    if (reloading) return true;
+    if (!location.pathname.includes('snowpark')) return false;
+    if (!authClickAt || Date.now() - authClickAt > RELOAD_WINDOW) return false;   // 최근 인증 없음
+    if (reloadedFor === authClickAt) return false;                                 // 이 인증으로 이미 새로고침함
+    if (waited < RELOAD_WAIT) return false;                                        // QR이 늦게 뜰 수도 있으니 잠깐 대기
+    reloading = true;
+    store.set(K_RELOADED, authClickAt).then(() => location.reload());
+    return true;
+  }
+
   let waited = 0;
   const t = setInterval(() => {
     const lf = getLoginForm();
     if (lf) { clearInterval(t); watchLogin(lf); return; }   // 로그인 화면: 자동완성되면 로그인 버튼 클릭
     const qr = findQR();
     if (qr) { clearInterval(t); showBig(qr); return; }       // 스노우파크면 QR 확대
+    if (tryReloadAfterAuth()) { clearInterval(t); return; }  // 인증 직후인데 QR 없으면 한 번 새로고침
     if (tryAuth()) { clearInterval(t); return; }             // QR 없고 인증 버튼 있으면 클릭
     if ((waited += STEP) >= MAX) clearInterval(t);           // 아무것도 없으면 조용히 종료
   }, STEP);
