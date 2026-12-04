@@ -21,7 +21,7 @@
 ### 2. 스크립트 설치
 1. 아이폰 **Safari**에서 아래 링크를 엽니다.
 
-   👉 **[스크립트 설치하기](https://raw.githubusercontent.com/2-jin-1-23/phoenix-qr/main/phoenix-qr.user.js)**
+   👉 **[스크립트 설치하기](https://raw.githubusercontent.com/2-jin-1-23/phoenix-qr/security-v3/phoenix-qr.user.js)**
 
    (링크가 안 열리면 이 저장소의 `phoenix-qr.user.js` 파일을 누른 뒤 **Raw** 버튼을 누르세요.)
 2. 주소창 옆 **확장 프로그램 아이콘(퍼즐 모양 또는 `가가`) → Userscripts**를 누릅니다.
