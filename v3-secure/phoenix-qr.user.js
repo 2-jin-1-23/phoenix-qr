@@ -1,5 +1,5 @@
 // ==UserScript==
-// @name         휘닉스 시즌권 원탭 QR (문자 인증)
+// @name         휘닉스 시즌권 원탭 QR (v3 보안)
 // @namespace    phoenix-qr
 // @description  휘닉스파크 로그인(iPhone 암호 자동완성) → 시즌권 QR 크게 보기 → QR 없으면 PASS 휴대폰 인증까지 자동 진행
 // @match        https://phoenixhnr.co.kr/*
@@ -32,7 +32,7 @@
 (async function () {
   'use strict';
 
-  const AUTH_METHOD = 'sms';    // 'push'(PASS 앱) | 'sms'(문자)
+  const AUTH_METHOD = 'push';   // 'push'(PASS 앱) | 'sms'(문자)
 
   // 확장 프로그램 저장소 키 (전부 민감하지 않은 값)
   const K_CARRIER    = 'phoenixQR.carrier';       // 통신사 코드
