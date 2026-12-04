@@ -1,74 +1,134 @@
 // ==UserScript==
 // @name         휘닉스 시즌권 원탭 QR
 // @namespace    phoenix-qr
-// @description  휘닉스파크 자동 로그인 → 시즌권 QR 크게 보기 → QR 없으면 PASS 휴대폰 인증까지 자동 진행
+// @description  휘닉스파크 로그인(iPhone 암호 자동완성) → 시즌권 QR 크게 보기 → QR 없으면 PASS 휴대폰 인증까지 자동 진행
 // @match        https://phoenixhnr.co.kr/*
 // @match        https://auth.mobilians.co.kr/*
 // @run-at       document-idle
 // @grant        GM.getValue
 // @grant        GM.setValue
-// @version      2.0
+// @grant        GM.deleteValue
+// @version      3.0
 // ==/UserScript==
 
 /*
- * 코드 수정 필요 없음!
- * 처음 실행하면 아이디 / 비밀번호 / 통신사 입력 화면이 뜹니다.
- * 입력한 정보는 이 아이폰의 확장 프로그램 안에만 저장되며, 휘닉스 로그인 외에는 어디로도 전송되지 않습니다.
- * 설정을 바꾸고 싶으면 QR 화면 아래 '설정 변경'을 누르세요.
- */
+[출처] 원본: https://github.com/2-jin-1-23/phoenix-qr (v2.0)
+       이 버전은 원본을 바탕으로 보안 점검 후 수정한 버전입니다.
+
+[사용법]
+- 비밀번호는 이 스크립트에 저장하지 않아요. 로그인은 iPhone 암호 자동완성(Face ID)을 씁니다.
+- 처음 한 번: '암호' 앱(iOS 17 이하는 설정 > 암호)에 phoenixhnr.co.kr 아이디·비밀번호를 저장해 두세요.
+- 로그인 화면에서 아이디 칸(또는 위쪽 노란 안내)을 탭 → 키보드 위 저장된 암호 선택 → Face ID
+  → 로그인 버튼은 자동으로 눌리고 시즌권 QR로 이동합니다.
+- 통신사(PASS 인증용)를 바꾸려면 QR 화면 아래 '설정 변경'을 누르세요.
+
+[v3 보안 변경]
+- 비밀번호 저장 기능 삭제 (v2에서 저장된 비밀번호는 처음 실행할 때 자동 삭제)
+- 사이트 localStorage 사용 중단 (그 사이트의 광고·분석 스크립트도 읽을 수 있음)
+- 진짜 로그인 화면(/page/login, /m/page/login)의 진짜 로그인 폼에서만 동작
+- PASS 자동 진행은 휘닉스에서 방금 시작한 인증일 때만 (다른 사이트 본인인증에는 손대지 않음)
+*/
 
 (async function () {
   'use strict';
 
   const AUTH_METHOD = 'push';   // 'push'(PASS 앱) | 'sms'(문자)
-  const K_ACCOUNT = 'phoenixQR.account';   // { id, pw }
-  const K_CARRIER = 'phoenixQR.carrier';   // 'SKT' | 'KTF' | 'LGT' | 'SKR' | 'KTR' | 'LGR'
+
+  // 확장 프로그램 저장소 키 (전부 민감하지 않은 값)
+  const K_CARRIER    = 'phoenixQR.carrier';       // 통신사 코드
+  const K_AUTH_GATE  = 'phoenixQR.authGateAt';    // 휘닉스에서 휴대폰 인증을 시작한 시각 → PASS 자동 진행 허가
+  const K_AUTH_CLICK = 'phoenixQR.authClickAt';   // 휴대폰 인증 버튼 누른 시각 → 1분 안 재클릭 방지
+  const K_LOGIN_AT   = 'phoenixQR.loginAt';       // 로그인 버튼 누른 시각 → 성공 시 QR로 이동 / 실패 감지
+  const K_REDIRECTED = 'phoenixQR.redirectedFor'; // 어느 로그인에 대해 QR로 이동했는지 (무한 이동 방지)
+  const AUTH_GATE_MS = 3 * 60 * 1000;
 
   // 사이트 내부 통신사 코드 ↔ 화면 이름
   const CARRIERS = [
     ['SKT', 'SKT'], ['KTF', 'KT'], ['LGT', 'LG U+'],
     ['SKR', 'SKT 알뜰폰'], ['KTR', 'KT 알뜰폰'], ['LGR', 'LG U+ 알뜰폰'],
   ];
+  const validCarrier = v => (CARRIERS.some(c => c[0] === v) ? v : null);
 
-  /* ===== 저장소: 확장 프로그램 저장소(GM) 우선, 없으면 사이트 localStorage ===== */
+  /* ===== 저장소: 확장 프로그램 저장소(GM)만 사용 =====
+     사이트 localStorage는 그 사이트에서 도는 모든 스크립트가 읽을 수 있어서 쓰지 않음.
+     GM이 없는 환경에서만 탭을 닫으면 사라지는 sessionStorage에 상태값을 둠
+     (이 경우 도메인 간 공유가 안 돼서 PASS 자동 진행은 꺼짐 = 안전한 쪽). */
   const hasGM = typeof GM !== 'undefined' && GM && typeof GM.getValue === 'function';
   const store = {
     async get(k) {
-      if (hasGM) { try { const v = await GM.getValue(k, null); if (v != null) return v; } catch (e) {} }
-      try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; }
+      if (hasGM) { try { return await GM.getValue(k, null); } catch (e) { return null; } }
+      try { return JSON.parse(sessionStorage.getItem(k)); } catch (e) { return null; }
     },
     async set(k, v) {
-      if (hasGM) { try { await GM.setValue(k, v); } catch (e) {} }
-      try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {}
+      if (hasGM) { try { await GM.setValue(k, v); } catch (e) {} return; }
+      try { sessionStorage.setItem(k, JSON.stringify(v)); } catch (e) {}
+    },
+    async del(k) {
+      if (hasGM) {
+        try {
+          if (typeof GM.deleteValue === 'function') await GM.deleteValue(k);
+          else await GM.setValue(k, null);
+        } catch (e) {}
+        return;
+      }
+      try { sessionStorage.removeItem(k); } catch (e) {}
     },
   };
 
+  /* ===== v2 정리: 평문 비밀번호 삭제, 통신사 설정은 확장 저장소로 옮김 ===== */
+  try {
+    const legacy = validCarrier(JSON.parse(localStorage.getItem(K_CARRIER)));
+    if (legacy && !validCarrier(await store.get(K_CARRIER))) await store.set(K_CARRIER, legacy);
+  } catch (e) {}
+  try {
+    localStorage.removeItem('phoenixQR.account');
+    localStorage.removeItem(K_CARRIER);
+    ['pqr.loginAt', 'pqr.redirected', 'pqr.skip', 'authClickedAt'].forEach(k => sessionStorage.removeItem(k));
+  } catch (e) {}
+  if (hasGM) await store.del('phoenixQR.account');
+
   const visible = el => !!el && el.getClientRects().length > 0;
 
+  /* ===== 상단 안내 띠 ===== */
+  let banner = null, bannerKey = '';
+  function showBanner(text, { error = false, sub = '', onTap = null } = {}) {
+    if (banner && banner.isConnected && bannerKey === text) return;
+    hideBanner();
+    banner = document.createElement('div');
+    banner.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;padding:12px 16px;' +
+      'font:15px/1.4 -apple-system,BlinkMacSystemFont,sans-serif;text-align:center;' +
+      (error ? 'background:#ffe3e3;color:#c92a2a;' : 'background:#fff3bf;color:#333;');
+    banner.textContent = text;
+    if (sub) {
+      const s = document.createElement('div');
+      s.textContent = sub;
+      s.style.cssText = 'font-size:12px;color:#777;margin-top:4px;';
+      banner.appendChild(s);
+    }
+    if (onTap) banner.addEventListener('click', e => { if (e.isTrusted) onTap(); });
+    bannerKey = text;
+    document.body.appendChild(banner);
+  }
+  function hideBanner() { if (banner) banner.remove(); banner = null; bannerKey = ''; }
+
   /* =====================================================================
-   *  PASS 인증 사이트 (auth.mobilians.co.kr)
-   * ===================================================================== */
+     PASS 인증 사이트 (auth.mobilians.co.kr)
+     여러 사이트가 함께 쓰는 본인인증 서비스라, 휘닉스에서 방금(3분 안) 시작한 인증일 때만 자동 진행.
+     (휘닉스가 iframe으로 띄울 수도 있어서 여기서는 iframe 안에서도 동작)
+     ===================================================================== */
   if (location.hostname === 'auth.mobilians.co.kr') {
-    let commid = await store.get(K_CARRIER);
+    const gateAt = Number(await store.get(K_AUTH_GATE)) || 0;
+    if (!(Date.now() - gateAt < AUTH_GATE_MS)) return;   // 휘닉스에서 시작한 인증이 아님 → 아무것도 안 함
+
+    let commid = validCarrier(await store.get(K_CARRIER));
 
     // 사용자가 직접 통신사를 누르면 기억 (설정 안 했을 때 / 바꾸고 싶을 때)
     document.addEventListener('click', e => {
       if (!e.isTrusted) return;
       const li = e.target.closest && e.target.closest('.tel_list li[data-commid]');
-      if (li) { commid = li.dataset.commid; store.set(K_CARRIER, commid); hideHint(); }
+      const v = li && validCarrier(li.dataset.commid);
+      if (v) { commid = v; store.set(K_CARRIER, v); hideBanner(); }
     }, true);
-
-    // 통신사 미설정 시 안내 띠
-    function showHint() {
-      if (document.getElementById('pqr-hint')) return;
-      const h = document.createElement('div');
-      h.id = 'pqr-hint';
-      h.textContent = '처음 한 번만 통신사를 직접 눌러주세요. 다음부터는 자동으로 선택돼요.';
-      h.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:999999;padding:12px 16px;' +
-        'background:#fff3bf;color:#333;font:15px/1.4 -apple-system,sans-serif;text-align:center;';
-      document.body.appendChild(h);
-    }
-    function hideHint() { document.getElementById('pqr-hint')?.remove(); }
 
     const norm = s => (s || '').replace(/\s+/g, '').toUpperCase();
 
@@ -91,7 +151,9 @@
       { // 통신사 선택
         run() {
           if (!commid) {
-            if (visible(document.querySelector('.tel_list'))) showHint(); else hideHint();
+            if (visible(document.querySelector('.tel_list'))) {
+              showBanner('처음 한 번만 통신사를 직접 눌러주세요. 다음부터는 자동으로 선택돼요.');
+            } else hideBanner();
             return false;
           }
           const btn = findCarrierBtn();
@@ -108,7 +170,7 @@
         run() {
           const method = document.querySelector(`.cert_list button[value="${AUTH_METHOD}"]`);
           if (!visible(method)) return false;
-          hideHint();
+          hideBanner();
           if (Date.now() - this.last < 500) return false;   // 직전 동작에 화면이 반응할 시간
           if (this.clicks >= 8) return true;                // 안전장치: 무한 클릭 방지
 
@@ -137,46 +199,131 @@
     let elapsed = 0;
     const ct = setInterval(() => {
       steps.forEach((s, i) => { if (!done.has(i) && s.run()) done.add(i); });
-      if (done.size === steps.length || (elapsed += 400) >= 120000) clearInterval(ct);
+      if (done.size === steps.length || (elapsed += 400) >= 120000) {
+        clearInterval(ct);
+        store.del(K_AUTH_GATE);   // 허가는 한 번 쓰면 폐기
+      }
     }, 400);
     return;
   }
 
   /* =====================================================================
-   *  휘닉스 사이트 (phoenixhnr.co.kr)
-   * ===================================================================== */
+     휘닉스 사이트 (phoenixhnr.co.kr)
+     ===================================================================== */
+  if (window.top !== window.self) return;   // 다른 사이트가 휘닉스를 iframe에 넣어도 동작하지 않음
+
   const SNOWPARK = 'https://phoenixhnr.co.kr/m/page/mypage/history/snowpark';
+  const LOGIN_PATH = /^\/(m\/)?page\/login\/?$/;
   const STEP = 400, MAX = 15000;
-  const LOGIN_FLAG = 'pqr.loginAt';   // 자동 로그인 버튼 누른 시각
-  let waited = 0, loginTried = false;
-  let account = await store.get(K_ACCOUNT);
+  const AUTH_COOLDOWN = 60000;   // 1분 안에 다시 이 화면으로 오면 인증 버튼 재클릭 안 함(무한 반복 방지)
 
-  const loginAt = Number(sessionStorage.getItem(LOGIN_FLAG) || 0);
-  const justLoggedIn = () => Date.now() - Number(sessionStorage.getItem(LOGIN_FLAG) || 0) < 30000;
-  const onLoginPage = () => !!(document.querySelector('#userid') && document.querySelector('#passwd'));
+  const num = async k => Number(await store.get(k)) || 0;
+  const loginAt = await num(K_LOGIN_AT);
+  const redirectedFor = await num(K_REDIRECTED);
+  const authClickAt = await num(K_AUTH_CLICK);
+  const justLoggedIn = Date.now() - loginAt < 30000;
 
-  // 로그인 직후, 스노우파크가 아닌 곳에 떨어졌으면 스노우파크로 이동 (로그인 1번당 1회만 → 무한 이동 방지)
-  if (justLoggedIn() && sessionStorage.getItem('pqr.redirected') !== String(loginAt) &&
-      !document.querySelector('input[type="password"]') && !location.href.includes('snowpark')) {
-    sessionStorage.setItem('pqr.redirected', String(loginAt));
+  // 로그인 직후 스노우파크가 아닌 곳에 떨어졌으면 스노우파크로 이동 (로그인 1번당 1회만 → 무한 이동 방지)
+  if (justLoggedIn && redirectedFor !== loginAt && !LOGIN_PATH.test(location.pathname) &&
+      !document.querySelector('input[type="password"]') && !location.pathname.includes('snowpark')) {
+    await store.set(K_REDIRECTED, loginAt);
     location.replace(SNOWPARK);
     return;
   }
 
-  // 프레임워크 입력값 반영용 — 그냥 value만 바꾸면 사이트가 못 알아챔
-  function setValue(el, val) {
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    setter.call(el, val);
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
+  /* ----- 진짜 로그인 화면의 진짜 로그인 폼일 때만 반환 -----
+     - 주소가 /page/login 또는 /m/page/login
+     - 아이디·비밀번호 칸과 로그인 버튼이 모두 form.login-main-form 안에 있음
+     - 폼 전송 대상이 같은 도메인 (실제 폼은 action="" 또는 "about:blank")
+     → 게시판 등에 가짜 로그인 폼을 심어도 반응하지 않음 */
+  function getLoginForm() {
+    if (!LOGIN_PATH.test(location.pathname)) return null;
+    const form = document.querySelector('form.login-main-form');
+    if (!form) return null;
+    const id = form.querySelector('#userid');
+    const pw = form.querySelector('#passwd');
+    const btn = form.querySelector('button.btn-submit');
+    if (!id || !pw || !btn || pw.type !== 'password' || !visible(pw)) return null;
+    const action = (form.getAttribute('action') || '').trim();
+    let sameOrigin = action === '' || action === 'about:blank';
+    if (!sameOrigin) {
+      try { sameOrigin = new URL(action, location.href).origin === location.origin; } catch (e) {}
+    }
+    return sameOrigin ? { form, id, pw, btn } : null;
   }
 
-  /* ----- 설정 화면 ----- */
-  async function showSetup(message) {
-    if (document.getElementById('pqr-setup')) return;
-    const curCarrier = await store.get(K_CARRIER);
+  /* ----- 로그인: 암호 자동완성으로 채워지면 로그인 버튼만 대신 누름 -----
+     스크립트는 비밀번호를 저장·입력하지 않음. 칸이 채워졌는지(빈칸 여부)만 봄. */
+  const isAutofilled = el => [':autofill', ':-webkit-autofill'].some(s => {
+    try { return el.matches(s); } catch (e) { return false; }
+  });
+  const LOGIN_FAIL_MSG = '로그인에 실패했어요. 아이디·비밀번호를 확인한 뒤 로그인 버튼을 직접 눌러주세요.';
+
+  function watchLogin(f) {
+    let touched = false;   // 사용자가 직접 폼을 만졌는지 (스크립트가 넣은 값이나 가짜 입력에는 반응 안 함)
+    let typed = false;     // 비밀번호를 손으로 치는 중인지 (그땐 자동으로 누르지 않음)
+    let clicked = false;   // 이 화면에서 로그인 버튼은 최대 1번만 자동으로 누름 (실패 반복 → 계정 잠금 방지)
+
+    const onLoginClicked = async () => {
+      await store.set(K_LOGIN_AT, Date.now());
+      // 화면 이동 없이 로그인 화면에 그대로 있으면 실패로 판단
+      setTimeout(() => {
+        if (getLoginForm()) { store.del(K_LOGIN_AT); showBanner(LOGIN_FAIL_MSG, { error: true, onTap: hideBanner }); }
+      }, 10000);
+    };
+    f.btn.addEventListener('click', e => {
+      if (e.isTrusted) { clicked = true; hideBanner(); onLoginClicked(); }   // 사용자가 직접 누른 경우
+    }, true);
+
+    if (justLoggedIn) {   // 방금 로그인 버튼을 눌렀는데 다시 로그인 화면 → 실패. 이번엔 자동으로 누르지 않음
+      store.del(K_LOGIN_AT);
+      showBanner(LOGIN_FAIL_MSG, { error: true, onTap: hideBanner });
+      return;
+    }
+
+    showBanner('아이디 칸을 탭 → 키보드 위 저장된 암호 선택 → Face ID', {
+      sub: '로그인 버튼은 자동으로 눌려요. 저장된 암호가 없으면 \'암호\' 앱에서 먼저 추가해 주세요.',
+      onTap() { touched = true; hideBanner(); f.id.focus(); },   // 탭(사용자 동작) 안에서 focus → 키보드가 열림
+    });
+
+    const onTouch = e => { if (e.isTrusted) { touched = true; hideBanner(); } };
+    const onType  = e => { if (e.isTrusted) { touched = true; typed = true; } };
+    f.form.addEventListener('pointerdown', onTouch, true);
+    f.form.addEventListener('touchstart', onTouch, { capture: true, passive: true });
+    f.pw.addEventListener('keydown', onType, true);
+    f.pw.addEventListener('beforeinput', onType, true);
+
+    // 300ms마다 칸 상태를 확인 → 조건이 맞으면 로그인 버튼 클릭
+    const t = setInterval(() => {
+      if (!f.pw.value) typed = false;                 // 다 지우면 처음부터 다시 판단
+      if (clicked) { clearInterval(t); return; }      // 이미 눌렀으면 확인 중단
+
+      // ① 사용자가 폼을 직접 만졌는지 + 아이디·비밀번호 칸이 채워져 있는지 확인
+      if (!touched || !f.id.value.trim() || !f.pw.value) return;
+
+      // ② 자동완성인지 확인 (손으로 입력 중이면 사용자가 직접 누름)
+      if (typed && !isAutofilled(f.pw)) return;
+
+      // ③ 조건 통과 → 한 번만 누르도록 표시하고 확인 중단
+      clicked = true;
+      clearInterval(t);
+      setTimeout(async () => {                        // 자동완성이 두 칸을 다 채울 시간
+        if (!f.btn.isConnected || !f.pw.value) return; // 그사이 버튼이 사라졌거나 칸이 비었으면 취소
+        hideBanner();
+        await onLoginClicked();                        // 누른 시각 저장 + 10초 뒤 실패 감지 예약
+        f.btn.click();                                 // ④ 실제 로그인 버튼 클릭
+      }, 300);
+    }, 300);
+  }
+
+  /* ----- 설정 화면 (통신사만) ----- */
+  let settingsEl = null;
+  async function showSettings() {
+    if (settingsEl && settingsEl.isConnected) return;
+    const cur = validCarrier(await store.get(K_CARRIER));
     const wrap = document.createElement('div');
     wrap.id = 'pqr-setup';
+    // 고정 문자열만 넣음 (사이트·저장소 값은 innerHTML에 넣지 않음)
     wrap.innerHTML = `
       <style>
         #pqr-setup{position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.55);
@@ -185,86 +332,38 @@
         #pqr-setup .box{background:#fff;color:#222;border-radius:16px;padding:24px 20px;
           width:100%;max-width:360px;box-sizing:border-box;}
         #pqr-setup h3{margin:0 0 6px;font-size:20px;}
-        #pqr-setup .msg{margin:0 0 14px;font-size:14px;color:#e03131;min-height:0;}
-        #pqr-setup .msg:empty{display:none;}
         #pqr-setup label{display:block;margin:12px 0 0;font-size:14px;color:#555;}
-        #pqr-setup input,#pqr-setup select{display:block;width:100%;box-sizing:border-box;margin-top:6px;
+        #pqr-setup select{display:block;width:100%;box-sizing:border-box;margin-top:6px;
           padding:12px;font-size:16px;border:1px solid #ccc;border-radius:10px;background:#fff;color:#222;
           -webkit-appearance:none;appearance:none;}
         #pqr-setup button{display:block;width:100%;margin-top:12px;padding:14px;font-size:16px;
           border:0;border-radius:10px;}
         #pqr-setup .save{background:#e8344e;color:#fff;font-weight:600;margin-top:20px;}
-        #pqr-setup .skip{background:#f1f3f5;color:#555;}
+        #pqr-setup .close{background:#f1f3f5;color:#555;}
         #pqr-setup .note{margin:14px 0 0;font-size:12px;color:#888;line-height:1.5;}
       </style>
       <div class="box">
         <h3>휘닉스 원탭 QR 설정</h3>
-        <p class="msg"></p>
-        <label>휘닉스 아이디<input class="id" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-        <label>휘닉스 비밀번호<input class="pw" type="password" autocomplete="off"></label>
         <label>통신사 (PASS 인증용)<select class="carrier">
           <option value="">선택 안 함 (처음 한 번 직접 선택)</option>
           ${CARRIERS.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}
         </select></label>
-        <button type="button" class="save">저장하고 시작</button>
-        <button type="button" class="skip">이번엔 건너뛰기</button>
-        <p class="note">입력한 정보는 이 아이폰의 확장 프로그램 안에만 저장되고,
-          휘닉스 로그인 외에는 어디로도 전송되지 않아요.</p>
+        <button type="button" class="save">저장</button>
+        <button type="button" class="close">닫기</button>
+        <p class="note">로그인은 iPhone 암호 자동완성(Face ID)을 사용해요.
+          비밀번호는 이 스크립트에 저장되지 않아요.<br>
+          처음이라면 '암호' 앱에 phoenixhnr.co.kr 계정을 저장해 두세요.</p>
       </div>`;
     const $ = s => wrap.querySelector(s);
-    $('.msg').textContent = message || '';
-    $('.id').value = (account && account.id) || '';
-    $('.pw').value = (account && account.pw) || '';
-    $('.carrier').value = curCarrier || '';
-
+    $('.carrier').value = cur || '';
     $('.save').addEventListener('click', async () => {
-      const id = $('.id').value.trim(), pw = $('.pw').value;
-      if (!id || !pw) { $('.msg').textContent = '아이디와 비밀번호를 입력해주세요.'; return; }
-      account = { id, pw };
-      await store.set(K_ACCOUNT, account);
-      if ($('.carrier').value) await store.set(K_CARRIER, $('.carrier').value);
-      wrap.remove();
-      loginTried = false;
-      if (onLoginPage()) tryLogin(); else location.replace(SNOWPARK);
-    });
-    $('.skip').addEventListener('click', () => {
-      sessionStorage.setItem('pqr.skip', '1');
+      const v = validCarrier($('.carrier').value);
+      if (v) await store.set(K_CARRIER, v); else await store.del(K_CARRIER);
       wrap.remove();
     });
+    $('.close').addEventListener('click', () => wrap.remove());
+    settingsEl = wrap;
     document.body.appendChild(wrap);
-  }
-
-  /* ----- 자동 로그인 ----- */
-  function tryLogin() {
-    if (loginTried || !onLoginPage()) return false;
-    loginTried = true;
-    if (!account || !account.id || !account.pw) {
-      if (!sessionStorage.getItem('pqr.skip')) { showSetup(); return true; }
-      return false;
-    }
-    // 방금(30초 내) 자동 로그인했는데 다시 로그인 화면 → 실패 (같은 비번으로 무한 재시도 방지)
-    if (justLoggedIn()) {
-      sessionStorage.removeItem(LOGIN_FLAG);
-      showSetup('로그인에 실패했어요. 아이디와 비밀번호를 확인해주세요.');
-      return true;
-    }
-    setValue(document.querySelector('#userid'), account.id);
-    setValue(document.querySelector('#passwd'), account.pw);
-    sessionStorage.setItem(LOGIN_FLAG, String(Date.now()));
-
-    // 로그인 버튼은 type="button" + 자체 이벤트 → 클릭으로 처리
-    const btn = document.querySelector('.login-main-form .btn-submit') ||
-      [...document.querySelectorAll('button')].find(b => /로그인/.test(b.textContent || ''));
-    setTimeout(() => { if (btn) btn.click(); }, 150);
-
-    // 페이지 이동 없이 로그인 화면에 그대로 남아 있으면 실패로 판단
-    setTimeout(() => {
-      if (onLoginPage() && visible(document.querySelector('#passwd'))) {
-        sessionStorage.removeItem(LOGIN_FLAG);
-        showSetup('로그인에 실패했어요. 아이디와 비밀번호를 확인해주세요.');
-      }
-    }, 8000);
-    return true;
   }
 
   /* ----- QR 크게 보기 ----- */
@@ -273,10 +372,11 @@
     return (qr && qr.querySelector('img, canvas, svg')) ? qr : null;
   }
 
+  let qrShown = false;
   function showBig(qr) {
-    if (document.getElementById('qr-overlay')) return;
+    if (qrShown) return;
+    qrShown = true;
     const overlay = document.createElement('div');
-    overlay.id = 'qr-overlay';
     Object.assign(overlay.style, {
       position: 'fixed', inset: '0', zIndex: '999999', background: '#fff',
       display: 'flex', flexDirection: 'column',
@@ -298,7 +398,7 @@
     settings.textContent = '설정 변경';
     settings.style.cssText = 'position:absolute;bottom:24px;border:0;background:none;' +
       'font-size:13px;color:#bbb;text-decoration:underline;font-family:-apple-system,sans-serif;';
-    settings.addEventListener('click', e => { e.stopPropagation(); overlay.remove(); showSetup(); });
+    settings.addEventListener('click', e => { e.stopPropagation(); overlay.remove(); showSettings(); });
     overlay.append(node, hint, settings);
     overlay.addEventListener('click', () => overlay.remove());
     document.body.appendChild(overlay);
@@ -306,13 +406,26 @@
 
   /* ----- QR이 없으면 "휴대번호 인증" 버튼 자동 클릭 ----- */
   const AUTH_TEXT = /휴대(번호|폰)\s*인증/;
-  const AUTH_KEY = 'authClickedAt';
-  const AUTH_COOLDOWN = 60000; // 1분 안에 다시 이 화면으로 오면 재클릭 안 함(무한 반복 방지)
 
-  // 1순위: 실제 버튼 <a href="javascript:phoneAuth();" class="btn-action ...">
-  // 2순위(사이트 개편 대비): 글자로 찾아서 가장 안쪽 요소 선택
+  // 휘닉스의 진짜 인증 버튼: <a href="javascript:phoneAuth();" class="btn-action ...">
+  // PASS 자동 진행 허가는 이 버튼으로 시작했을 때만 냄 (외부 주소로 가는 가짜 링크는 제외)
+  const isPhoenixAuthLink = el => {
+    const a = el && el.closest && el.closest('a[href*="phoneAuth"]');
+    return !!a && /^\s*javascript:/i.test(a.getAttribute('href') || '');
+  };
+  async function markAuthStart(el) {
+    const ts = Date.now();
+    await store.set(K_AUTH_CLICK, ts);
+    if (isPhoenixAuthLink(el)) await store.set(K_AUTH_GATE, ts);
+  }
+  // 사용자가 직접 인증 버튼을 눌러도 허가 (pointerdown이 click보다 먼저 와서 저장할 시간이 있음)
+  const onManualAuth = e => { if (e.isTrusted && isPhoenixAuthLink(e.target)) markAuthStart(e.target); };
+  document.addEventListener('pointerdown', onManualAuth, true);
+  document.addEventListener('click', onManualAuth, true);
+
+  // 1순위: 실제 버튼 / 2순위(사이트 개편 대비): 글자로 찾아서 가장 안쪽 요소 (이 경우 PASS 자동 진행은 안 함)
   function findAuthBtn() {
-    if (!location.href.includes('snowpark')) return null;
+    if (!location.pathname.includes('snowpark')) return null;
     const exact = document.querySelector('.page-foot a[href*="phoneAuth"]') ||
                   document.querySelector('a[href*="phoneAuth"]');
     if (visible(exact)) return exact;
@@ -325,20 +438,22 @@
   }
 
   function tryAuth() {
-    const last = Number(sessionStorage.getItem(AUTH_KEY) || 0);
-    if (Date.now() - last < AUTH_COOLDOWN) return false;
+    if (Date.now() - authClickAt < AUTH_COOLDOWN) return false;
     const btn = findAuthBtn();
     if (!btn) return false;
-    sessionStorage.setItem(AUTH_KEY, String(Date.now()));
-    setTimeout(() => { if (!findQR()) btn.click(); }, 300); // 클릭 직전 QR 재확인
+    markAuthStart(btn).then(() => setTimeout(() => {   // 클릭 직전 QR 재확인
+      if (!findQR()) btn.click(); else store.del(K_AUTH_GATE);
+    }, 300));
     return true;
   }
 
+  let waited = 0;
   const t = setInterval(() => {
-    if (tryLogin()) { clearInterval(t); return; }       // 로그인 화면이면 자동 로그인(미설정이면 설정 화면)
+    const lf = getLoginForm();
+    if (lf) { clearInterval(t); watchLogin(lf); return; }   // 로그인 화면: 자동완성되면 로그인 버튼 클릭
     const qr = findQR();
-    if (qr) { clearInterval(t); showBig(qr); return; }   // 스노우파크면 QR 확대
-    if (tryAuth()) { clearInterval(t); return; }         // QR 없고 인증 버튼 있으면 클릭
-    if ((waited += STEP) >= MAX) clearInterval(t);       // 아무것도 없으면 조용히 종료
+    if (qr) { clearInterval(t); showBig(qr); return; }       // 스노우파크면 QR 확대
+    if (tryAuth()) { clearInterval(t); return; }             // QR 없고 인증 버튼 있으면 클릭
+    if ((waited += STEP) >= MAX) clearInterval(t);           // 아무것도 없으면 조용히 종료
   }, STEP);
 })();
