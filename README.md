@@ -24,6 +24,12 @@
    👉 **[스크립트 설치하기](https://raw.githubusercontent.com/2-jin-1-23/phoenix-qr/security-v3/phoenix-qr.user.js)**
 
    (링크가 안 열리면 이 저장소의 `phoenix-qr.user.js` 파일을 누른 뒤 **Raw** 버튼을 누르세요.)
+
+   📱 **PASS 앱 대신 문자(SMS)로 인증한다면** 아래 링크로 설치하세요. 인증 방법만 문자로 바뀐 버전입니다.
+
+   👉 **[스크립트 설치하기 (문자 인증)](https://raw.githubusercontent.com/2-jin-1-23/phoenix-qr/security-v3/phoenix-qr-sms.user.js)**
+
+   (둘 중 **하나만** 설치하세요. 둘 다 켜 두면 서로 겹쳐서 동작합니다.)
 2. 주소창 옆 **확장 프로그램 아이콘(퍼즐 모양 또는 `가가`) → Userscripts**를 누릅니다.
 3. **Install**을 누르면 설치가 끝납니다.
 
@@ -70,7 +76,7 @@
 처음 한 번만 통신사를 직접 눌러 주세요. 그다음부터는 기억해서 자동으로 선택됩니다.
 
 **Q. PASS 앱 말고 문자로 인증하고 싶어요.**
-스크립트 위쪽의 `const AUTH_METHOD = 'push';`를 `'sms'`로 바꾸면 됩니다.
+설치할 때 **문자 인증** 링크로 설치하세요. (직접 고치려면 스크립트 위쪽의 `const AUTH_METHOD = 'push';`를 `'sms'`로 바꾸면 됩니다.)
 
 **Q. 갑자기 동작을 안 해요.**
 휘닉스 사이트가 개편되었을 수 있습니다. 이 저장소의 **Issues**에 남겨 주세요.
