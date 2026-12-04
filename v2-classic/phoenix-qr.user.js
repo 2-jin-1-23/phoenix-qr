@@ -1,5 +1,5 @@
 // ==UserScript==
-// @name         휘닉스 시즌권 원탭 QR
+// @name         휘닉스 시즌권 원탭 QR (v2 클래식)
 // @namespace    phoenix-qr
 // @description  휘닉스파크 자동 로그인 → 시즌권 QR 크게 보기 → QR 없으면 PASS 휴대폰 인증까지 자동 진행
 // @match        https://phoenixhnr.co.kr/*
